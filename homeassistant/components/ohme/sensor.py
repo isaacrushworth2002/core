@@ -13,6 +13,7 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.const import (
+    MAX_LENGTH_STATE_STATE,
     PERCENTAGE,
     STATE_UNKNOWN,
     UnitOfElectricCurrent,
@@ -21,6 +22,7 @@ from homeassistant.const import (
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.util import dt as dt_util
 
 from .coordinator import OhmeConfigEntry
 from .entity import OhmeEntity, OhmeEntityDescription
@@ -33,6 +35,21 @@ class OhmeSensorDescription(OhmeEntityDescription, SensorEntityDescription):
     """Class describing Ohme sensor entities."""
 
     value_fn: Callable[[OhmeApiClient], str | int | float | None]
+
+
+def _slot_list(client: OhmeApiClient) -> str:
+    """Return the charge slots as a string that fits in the state."""
+    slots = ", ".join(str(x) for x in client.slots)
+    if len(slots) > MAX_LENGTH_STATE_STATE:
+        # Drop slots that have already ended before cutting the list
+        now = dt_util.utcnow()
+        slots = ", ".join(str(x) for x in client.slots if x.end > now)
+    if len(slots) > MAX_LENGTH_STATE_STATE:
+        end = slots.rfind(", ", 0, MAX_LENGTH_STATE_STATE - 1)
+        if end == -1:
+            end = MAX_LENGTH_STATE_STATE - 3
+        slots = slots[:end] + "..."
+    return slots or STATE_UNKNOWN
 
 
 SENSORS = [
@@ -78,9 +95,7 @@ SENSORS = [
     OhmeSensorDescription(
         key="slot_list",
         translation_key="slot_list",
-        value_fn=lambda client: (
-            ", ".join(str(x) for x in client.slots) or STATE_UNKNOWN
-        ),
+        value_fn=_slot_list,
     ),
 ]
 
