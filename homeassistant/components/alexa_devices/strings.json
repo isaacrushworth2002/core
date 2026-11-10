@@ -90,6 +90,12 @@
           "home": "Allow drop in from household members",
           "off": "Don't allow drop in"
         }
+      },
+      "room_preferred_speakers": {
+        "name": "{room} preferred speakers",
+        "state": {
+          "none": "None"
+        }
       }
     },
     "sensor": {

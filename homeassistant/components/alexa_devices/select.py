@@ -13,7 +13,12 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import DOMAIN
-from .coordinator import AmazonConfigEntry, alexa_api_call
+from .coordinator import (
+    AmazonConfigEntry,
+    AmazonDevicesCoordinator,
+    alexa_api_call,
+    room_unique_id,
+)
 from .entity import AmazonEntity, AmazonServiceEntity
 
 PARALLEL_UPDATES = 1
@@ -50,6 +55,14 @@ SERVICE_SELECTS: Final = (
     ),
 )
 
+ROOM_SELECT: Final = SelectEntityDescription(
+    key="preferred_speakers",
+    translation_key="room_preferred_speakers",
+    entity_category=EntityCategory.CONFIG,
+)
+
+OPTION_NONE: Final = "none"
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -78,6 +91,20 @@ async def async_setup_entry(
 
     _check_device()
     entry.async_on_unload(coordinator.async_add_listener(_check_device))
+
+    known_rooms: set[str] = set()
+
+    def _check_rooms() -> None:
+        current_rooms = set(coordinator.rooms)
+        known_rooms.intersection_update(current_rooms)
+        if new_rooms := current_rooms - known_rooms:
+            known_rooms.update(new_rooms)
+            async_add_entities(
+                AmazonRoomSelectEntity(coordinator, room_id) for room_id in new_rooms
+            )
+
+    _check_rooms()
+    entry.async_on_unload(coordinator.async_add_listener(_check_rooms))
 
     # Service entities
     async_add_entities(
@@ -162,3 +189,67 @@ class AmazonSelectServiceEntity(AmazonServiceEntity, SelectEntity):
             translation_key="select_option_not_found",
             translation_placeholders={"option": option},
         )
+
+
+class AmazonRoomSelectEntity(AmazonServiceEntity, SelectEntity):
+    """Representation of the preferred speakers of a room."""
+
+    def __init__(self, coordinator: AmazonDevicesCoordinator, room_id: str) -> None:
+        """Initialize the entity."""
+        super().__init__(coordinator, ROOM_SELECT)
+        self._room_id = room_id
+        self._attr_unique_id = room_unique_id(coordinator, room_id)
+        self._attr_translation_placeholders = {"room": coordinator.rooms[room_id].name}
+
+    @property
+    @override
+    def available(self) -> bool:
+        """Return True if entity is available."""
+        return super().available and self._room_id in self.coordinator.rooms
+
+    @property
+    @override
+    def options(self) -> list[str]:
+        """Return a list of available options."""
+        return [
+            OPTION_NONE,
+            *(group.name for group in self.coordinator.speaker_groups.values()),
+        ]
+
+    @property
+    @override
+    def current_option(self) -> str | None:
+        """Return the speaker group set as preferred speakers."""
+        group_id = self.coordinator.rooms[self._room_id].audio_default_group_id
+        if group_id is None:
+            return OPTION_NONE
+        if (group := self.coordinator.speaker_groups.get(group_id)) is None:
+            return None
+        return group.name
+
+    @override
+    async def async_select_option(self, option: str) -> None:
+        """Change the preferred speakers."""
+        group = None
+        if option != OPTION_NONE:
+            group = next(
+                (
+                    group
+                    for group in self.coordinator.speaker_groups.values()
+                    if group.name == option
+                ),
+                None,
+            )
+            if group is None:
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN,
+                    translation_key="select_option_not_found",
+                    translation_placeholders={"option": option},
+                )
+
+        async with alexa_api_call(self.coordinator):
+            await self.coordinator.api.set_room_audio_default(
+                self.coordinator.rooms[self._room_id], group
+            )
+
+        await self.coordinator.async_refresh()

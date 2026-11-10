@@ -22,7 +22,9 @@ from aioamazondevices.structures import (
     AmazonListEventType,
     AmazonListItem,
     AmazonMediaState,
+    AmazonRoom,
     AmazonSaveDataConfig,
+    AmazonSpeakerGroup,
     AmazonVocalRecord,
     AmazonVolumeState,
 )
@@ -120,6 +122,11 @@ async def alexa_config_entry_errors() -> AsyncGenerator[None]:
 type AmazonConfigEntry = ConfigEntry[AmazonDevicesCoordinator]
 
 
+def room_unique_id(coordinator: AmazonDevicesCoordinator, room_id: str) -> str:
+    """Return the unique id of the entities of a room."""
+    return f"{slugify(coordinator.config_entry.unique_id)}-room-{room_id}"
+
+
 class AmazonDevicesCoordinator(DataUpdateCoordinator[dict[str, AmazonDevice]]):
     """Base coordinator for Alexa Devices."""
 
@@ -176,6 +183,17 @@ class AmazonDevicesCoordinator(DataUpdateCoordinator[dict[str, AmazonDevice]]):
             if todo_list.domain == Platform.TODO
         }
 
+        self.previous_rooms: set[str] = {
+            entity.unique_id
+            for entity in er.async_entries_for_config_entry(
+                er.async_get(hass), entry.entry_id
+            )
+            if entity.domain == Platform.SELECT
+            and entity.unique_id.startswith(f"{slugify(entry.unique_id)}-room-")
+        }
+        self.rooms: dict[str, AmazonRoom] = {}
+        self.speaker_groups: dict[str, AmazonSpeakerGroup] = {}
+
         self._todo_list_items: dict[str, dict[str, AmazonListItem]] = {}
         self._todo_refresh_lock = Lock()
         self.api.on_todo_event.append(self.todo_event_handler)
@@ -206,6 +224,8 @@ class AmazonDevicesCoordinator(DataUpdateCoordinator[dict[str, AmazonDevice]]):
         try:
             await self.api.login.login_mode_stored_data()
             data = await self.api.get_devices_data()
+            speaker_groups = await self.api.get_speaker_groups()
+            rooms = await self.api.get_rooms()
         except CannotConnect as err:
             raise UpdateFailed(
                 translation_domain=DOMAIN,
@@ -258,6 +278,13 @@ class AmazonDevicesCoordinator(DataUpdateCoordinator[dict[str, AmazonDevice]]):
                 await self._async_remove_todo_lists_stale(stale_todo_lists)
             self.previous_todo_lists = current_todo_lists
 
+            self.speaker_groups = {group.id: group for group in speaker_groups}
+            self.rooms = {room.id: room for room in rooms}
+            current_rooms = {room_unique_id(self, room_id) for room_id in self.rooms}
+            if stale_rooms := self.previous_rooms - current_rooms:
+                await self._async_remove_rooms_stale(stale_rooms)
+            self.previous_rooms = current_rooms
+
             return data
 
     async def _async_sync_on_device_list_change(self) -> None:
@@ -309,6 +336,25 @@ class AmazonDevicesCoordinator(DataUpdateCoordinator[dict[str, AmazonDevice]]):
                     routine_unique_id.replace(
                         f"{slugify(self.config_entry.unique_id)}-", ""
                     ),
+                )
+                entity_registry.async_remove(entity_id)
+
+    async def _async_remove_rooms_stale(
+        self,
+        stale_rooms: set[str],
+    ) -> None:
+        """Remove stale rooms."""
+        entity_registry = er.async_get(self.hass)
+
+        for room_unique_id_ in stale_rooms:
+            entity_id = entity_registry.async_get_entity_id(
+                Platform.SELECT,
+                DOMAIN,
+                room_unique_id_,
+            )
+            if entity_id:
+                LOGGER.debug(
+                    "Detected change in rooms: room entity %s removed", entity_id
                 )
                 entity_registry.async_remove(entity_id)
 

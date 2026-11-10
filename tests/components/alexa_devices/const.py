@@ -12,7 +12,9 @@ from aioamazondevices.structures import (
     AmazonDevice,
     AmazonDeviceFeature,
     AmazonDeviceSensor,
+    AmazonRoom,
     AmazonSchedule,
+    AmazonSpeakerGroup,
     AmazonVocalRecord,
 )
 
@@ -20,6 +22,32 @@ TEST_CODE = "023123"
 TEST_PASSWORD = "fake_password"
 TEST_USERNAME = "fake_email@gmail.com"
 TEST_USER_ID = "amzn1.account.fake_user_id"
+
+TEST_SPEAKER_GROUP_ID = "fake-speaker-group-id"
+TEST_SPEAKER_GROUPS = [
+    AmazonSpeakerGroup(
+        id=TEST_SPEAKER_GROUP_ID,
+        name="Party Time",
+        members=["echo_test_serial_number", "echo_test_serial_number_2"],
+        category="USER_CREATED_MRM",
+    ),
+    AmazonSpeakerGroup(
+        id="fake-everywhere-id",
+        name="Everywhere",
+        members=["echo_test_serial_number"],
+        category="WHACS_CREATED_MRM",
+    ),
+]
+
+TEST_ROOM_ID = "fake-room-id"
+TEST_ROOMS = [
+    AmazonRoom(
+        id=TEST_ROOM_ID,
+        name="Kitchen",
+        device_serials=["echo_test_serial_number"],
+        audio_default_group_id=None,
+    )
+]
 
 TEST_DEVICE_1_SN = "echo_test_serial_number"
 TEST_DEVICE_1_ID = "echo_test_device_id"

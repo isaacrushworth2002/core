@@ -1,8 +1,10 @@
 """Tests for the Alexa Devices select platform."""
 
 from copy import deepcopy
+from dataclasses import replace
 from unittest.mock import AsyncMock, Mock, patch
 
+from aioamazondevices.exceptions import CannotConnect
 from freezegun.api import FrozenDateTimeFactory
 import pytest
 from pytest_homeassistant.common import (
@@ -15,22 +17,40 @@ from syrupy.assertion import SnapshotAssertion
 from homeassistant.components.alexa_devices.coordinator import SCAN_INTERVAL
 from homeassistant.components.alexa_devices.select import (
     SERVICE_SELECTS,
+    AmazonRoomSelectEntity,
     AmazonSelectServiceEntity,
 )
 from homeassistant.components.select import (
+    ATTR_OPTIONS,
     DOMAIN as SELECT_DOMAIN,
     SERVICE_SELECT_OPTION,
 )
-from homeassistant.const import ATTR_ENTITY_ID, ATTR_OPTION, STATE_UNAVAILABLE, Platform
+from homeassistant.const import (
+    ATTR_ENTITY_ID,
+    ATTR_OPTION,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
+    Platform,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import entity_registry as er
 
 from . import assert_device_removed_and_readded, setup_integration
-from .const import TEST_DEVICE_1, TEST_DEVICE_1_SN, TEST_DEVICE_2, TEST_DEVICE_2_SN
+from .const import (
+    TEST_DEVICE_1,
+    TEST_DEVICE_1_SN,
+    TEST_DEVICE_2,
+    TEST_DEVICE_2_SN,
+    TEST_ROOM_ID,
+    TEST_ROOMS,
+    TEST_SPEAKER_GROUP_ID,
+    TEST_SPEAKER_GROUPS,
+)
 
 ENTITY_ID = "select.echo_test_drop_in"
 ENTITY_ID_2 = "select.fake_email_gmail_com_default_device"
+ENTITY_ID_ROOM = "select.fake_email_gmail_com_kitchen_preferred_speakers"
 
 
 @pytest.mark.usefixtures("entity_registry_enabled_by_default")
@@ -243,3 +263,126 @@ async def test_service_select_option_loaded_from_library(
 
     assert (state := hass.states.get(ENTITY_ID_2))
     assert state.state == TEST_DEVICE_2.account_name
+
+
+async def test_room_select_option(
+    hass: HomeAssistant,
+    mock_amazon_devices_client: AsyncMock,
+    mock_config_entry: MockConfigEntry,
+) -> None:
+    """Test setting the preferred speakers of a room."""
+    await setup_integration(hass, mock_config_entry)
+
+    assert (state := hass.states.get(ENTITY_ID_ROOM))
+    assert state.state == "none"
+    assert state.attributes[ATTR_OPTIONS] == ["none", "Party Time", "Everywhere"]
+
+    mock_amazon_devices_client.get_rooms.return_value = [
+        replace(TEST_ROOMS[0], audio_default_group_id=TEST_SPEAKER_GROUP_ID)
+    ]
+    await hass.services.async_call(
+        SELECT_DOMAIN,
+        SERVICE_SELECT_OPTION,
+        {ATTR_ENTITY_ID: ENTITY_ID_ROOM, ATTR_OPTION: "Party Time"},
+        blocking=True,
+    )
+
+    mock_amazon_devices_client.set_room_audio_default.assert_awaited_once_with(
+        TEST_ROOMS[0], TEST_SPEAKER_GROUPS[0]
+    )
+    assert (state := hass.states.get(ENTITY_ID_ROOM))
+    assert state.state == "Party Time"
+
+    mock_amazon_devices_client.get_rooms.return_value = [deepcopy(TEST_ROOMS[0])]
+    await hass.services.async_call(
+        SELECT_DOMAIN,
+        SERVICE_SELECT_OPTION,
+        {ATTR_ENTITY_ID: ENTITY_ID_ROOM, ATTR_OPTION: "none"},
+        blocking=True,
+    )
+
+    mock_amazon_devices_client.set_room_audio_default.assert_awaited_with(
+        replace(TEST_ROOMS[0], audio_default_group_id=TEST_SPEAKER_GROUP_ID), None
+    )
+    assert (state := hass.states.get(ENTITY_ID_ROOM))
+    assert state.state == "none"
+
+
+async def test_room_select_unknown_group(
+    hass: HomeAssistant,
+    mock_amazon_devices_client: AsyncMock,
+    mock_config_entry: MockConfigEntry,
+) -> None:
+    """Test a room with preferred speakers that are not a known group."""
+    mock_amazon_devices_client.get_rooms.return_value = [
+        replace(TEST_ROOMS[0], audio_default_group_id="unknown-group-id")
+    ]
+
+    await setup_integration(hass, mock_config_entry)
+
+    assert (state := hass.states.get(ENTITY_ID_ROOM))
+    assert state.state == STATE_UNKNOWN
+
+
+async def test_room_select_option_not_found(
+    hass: HomeAssistant,
+    mock_amazon_devices_client: AsyncMock,
+    mock_config_entry: MockConfigEntry,
+) -> None:
+    """Test selecting a group that was removed since the last update."""
+    await setup_integration(hass, mock_config_entry)
+    coordinator = mock_config_entry.runtime_data
+    entity = AmazonRoomSelectEntity(coordinator, TEST_ROOM_ID)
+
+    with pytest.raises(HomeAssistantError) as excinfo:
+        await entity.async_select_option("Gone")
+
+    assert excinfo.value.translation_key == "select_option_not_found"
+    mock_amazon_devices_client.set_room_audio_default.assert_not_awaited()
+
+
+async def test_room_select_api_error(
+    hass: HomeAssistant,
+    mock_amazon_devices_client: AsyncMock,
+    mock_config_entry: MockConfigEntry,
+) -> None:
+    """Test an API error while setting the preferred speakers."""
+    mock_amazon_devices_client.set_room_audio_default.side_effect = CannotConnect
+
+    await setup_integration(hass, mock_config_entry)
+
+    with pytest.raises(HomeAssistantError) as excinfo:
+        await hass.services.async_call(
+            SELECT_DOMAIN,
+            SERVICE_SELECT_OPTION,
+            {ATTR_ENTITY_ID: ENTITY_ID_ROOM, ATTR_OPTION: "Party Time"},
+            blocking=True,
+        )
+
+    assert excinfo.value.translation_key == "cannot_connect_with_error"
+
+
+async def test_room_added_and_removed(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    entity_registry: er.EntityRegistry,
+    mock_amazon_devices_client: AsyncMock,
+    mock_config_entry: MockConfigEntry,
+) -> None:
+    """Test room entities follow the rooms of the account."""
+    mock_amazon_devices_client.get_rooms.return_value = []
+    await setup_integration(hass, mock_config_entry)
+    assert hass.states.get(ENTITY_ID_ROOM) is None
+
+    mock_amazon_devices_client.get_rooms.return_value = deepcopy(TEST_ROOMS)
+    freezer.tick(SCAN_INTERVAL)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert hass.states.get(ENTITY_ID_ROOM)
+
+    mock_amazon_devices_client.get_rooms.return_value = []
+    freezer.tick(SCAN_INTERVAL)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert hass.states.get(ENTITY_ID_ROOM) is None
+    assert entity_registry.async_get(ENTITY_ID_ROOM) is None

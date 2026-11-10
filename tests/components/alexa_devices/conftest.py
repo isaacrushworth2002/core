@@ -26,6 +26,8 @@ from .const import (
     TEST_DEVICE_GLOW_SENSORS,
     TEST_DEVICE_GLOW_SN,
     TEST_PASSWORD,
+    TEST_ROOMS,
+    TEST_SPEAKER_GROUPS,
     TEST_USER_ID,
     TEST_USERNAME,
     TEST_VOCAL_RECORD_INITIAL,
@@ -71,6 +73,8 @@ def mock_amazon_devices_client() -> Generator[AsyncMock]:
             TEST_DEVICE_GLOW_SN: deepcopy(TEST_DEVICE_GLOW_SENSORS),
         }
         client.get_default_device = AsyncMock(return_value=deepcopy(TEST_DEVICE_1))
+        client.get_speaker_groups.return_value = deepcopy(TEST_SPEAKER_GROUPS)
+        client.get_rooms.return_value = deepcopy(TEST_ROOMS)
         client.routines = ["Test Routine"]
         client.sync_history_state = AsyncMock(
             return_value={TEST_DEVICE_1_SN: TEST_VOCAL_RECORD_INITIAL}
