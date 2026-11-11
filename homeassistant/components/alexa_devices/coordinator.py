@@ -224,8 +224,6 @@ class AmazonDevicesCoordinator(DataUpdateCoordinator[dict[str, AmazonDevice]]):
         try:
             await self.api.login.login_mode_stored_data()
             data = await self.api.get_devices_data()
-            speaker_groups = await self.api.get_speaker_groups()
-            rooms = await self.api.get_rooms()
         except CannotConnect as err:
             raise UpdateFailed(
                 translation_domain=DOMAIN,
@@ -278,14 +276,25 @@ class AmazonDevicesCoordinator(DataUpdateCoordinator[dict[str, AmazonDevice]]):
                 await self._async_remove_todo_lists_stale(stale_todo_lists)
             self.previous_todo_lists = current_todo_lists
 
-            self.speaker_groups = {group.id: group for group in speaker_groups}
-            self.rooms = {room.id: room for room in rooms}
-            current_rooms = {room_unique_id(self, room_id) for room_id in self.rooms}
-            if stale_rooms := self.previous_rooms - current_rooms:
-                await self._async_remove_rooms_stale(stale_rooms)
-            self.previous_rooms = current_rooms
+            await self._async_update_rooms()
 
             return data
+
+    async def _async_update_rooms(self) -> None:
+        """Update speaker groups and rooms, keeping the previous ones on failure."""
+        try:
+            speaker_groups = await self.api.get_speaker_groups()
+            rooms = await self.api.get_rooms()
+        except (CannotConnect, CannotRetrieveData, ValueError) as err:
+            LOGGER.debug("Unable to update speaker groups and rooms: %r", err)
+            return
+
+        self.speaker_groups = {group.id: group for group in speaker_groups}
+        self.rooms = {room.id: room for room in rooms}
+        current_rooms = {room_unique_id(self, room_id) for room_id in self.rooms}
+        if stale_rooms := self.previous_rooms - current_rooms:
+            await self._async_remove_rooms_stale(stale_rooms)
+        self.previous_rooms = current_rooms
 
     async def _async_sync_on_device_list_change(self) -> None:
         """Sync per-device state on first refresh and after the device list changes."""

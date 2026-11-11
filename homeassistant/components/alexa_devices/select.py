@@ -4,7 +4,11 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, override
 
-from aioamazondevices.structures import AmazonDevice, AmazonDropInStatus
+from aioamazondevices.structures import (
+    AmazonDevice,
+    AmazonDropInStatus,
+    AmazonSpeakerGroup,
+)
 
 from homeassistant.components.select import SelectEntity, SelectEntityDescription
 from homeassistant.const import EntityCategory
@@ -208,13 +212,25 @@ class AmazonRoomSelectEntity(AmazonServiceEntity, SelectEntity):
         return super().available and self._room_id in self.coordinator.rooms
 
     @property
+    def _groups_by_option(self) -> dict[str, AmazonSpeakerGroup]:
+        """Return the speaker groups by option, numbering duplicate names."""
+        seen = {OPTION_NONE}
+        groups: dict[str, AmazonSpeakerGroup] = {}
+        for group in self.coordinator.speaker_groups.values():
+            option = group.name
+            count = 1
+            while option in seen:
+                count += 1
+                option = f"{group.name} ({count})"
+            seen.add(option)
+            groups[option] = group
+        return groups
+
+    @property
     @override
     def options(self) -> list[str]:
         """Return a list of available options."""
-        return [
-            OPTION_NONE,
-            *(group.name for group in self.coordinator.speaker_groups.values()),
-        ]
+        return [OPTION_NONE, *self._groups_by_option]
 
     @property
     @override
@@ -223,23 +239,17 @@ class AmazonRoomSelectEntity(AmazonServiceEntity, SelectEntity):
         group_id = self.coordinator.rooms[self._room_id].audio_default_group_id
         if group_id is None:
             return OPTION_NONE
-        if (group := self.coordinator.speaker_groups.get(group_id)) is None:
-            return None
-        return group.name
+        for option, group in self._groups_by_option.items():
+            if group.id == group_id:
+                return option
+        return None
 
     @override
     async def async_select_option(self, option: str) -> None:
         """Change the preferred speakers."""
         group = None
         if option != OPTION_NONE:
-            group = next(
-                (
-                    group
-                    for group in self.coordinator.speaker_groups.values()
-                    if group.name == option
-                ),
-                None,
-            )
+            group = self._groups_by_option.get(option)
             if group is None:
                 raise HomeAssistantError(
                     translation_domain=DOMAIN,

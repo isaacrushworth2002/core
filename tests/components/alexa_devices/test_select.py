@@ -386,3 +386,64 @@ async def test_room_added_and_removed(
     await hass.async_block_till_done()
     assert hass.states.get(ENTITY_ID_ROOM) is None
     assert entity_registry.async_get(ENTITY_ID_ROOM) is None
+
+
+async def test_room_fetch_failure_keeps_previous_data(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    entity_registry: er.EntityRegistry,
+    mock_amazon_devices_client: AsyncMock,
+    mock_config_entry: MockConfigEntry,
+) -> None:
+    """Test a failing rooms fetch does not affect devices or room entities."""
+    await setup_integration(hass, mock_config_entry)
+
+    mock_amazon_devices_client.get_speaker_groups.side_effect = CannotConnect
+    mock_amazon_devices_client.get_rooms.side_effect = CannotConnect
+    freezer.tick(SCAN_INTERVAL)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+
+    assert (state := hass.states.get(ENTITY_ID_ROOM))
+    assert state.state == "none"
+    assert entity_registry.async_get(ENTITY_ID_ROOM)
+    assert (state := hass.states.get(ENTITY_ID_2))
+    assert state.state != STATE_UNAVAILABLE
+
+
+async def test_room_select_duplicate_group_names(
+    hass: HomeAssistant,
+    mock_amazon_devices_client: AsyncMock,
+    mock_config_entry: MockConfigEntry,
+) -> None:
+    """Test groups sharing a name, or named like the none option, stay selectable."""
+    groups = [
+        replace(TEST_SPEAKER_GROUPS[0], id="group-a", name="Kitchen"),
+        replace(TEST_SPEAKER_GROUPS[0], id="group-b", name="Kitchen"),
+        replace(TEST_SPEAKER_GROUPS[0], id="group-c", name="none"),
+    ]
+    mock_amazon_devices_client.get_speaker_groups.return_value = groups
+    mock_amazon_devices_client.get_rooms.return_value = [
+        replace(TEST_ROOMS[0], audio_default_group_id="group-b")
+    ]
+
+    await setup_integration(hass, mock_config_entry)
+
+    assert (state := hass.states.get(ENTITY_ID_ROOM))
+    assert state.attributes[ATTR_OPTIONS] == [
+        "none",
+        "Kitchen",
+        "Kitchen (2)",
+        "none (2)",
+    ]
+    assert state.state == "Kitchen (2)"
+
+    await hass.services.async_call(
+        SELECT_DOMAIN,
+        SERVICE_SELECT_OPTION,
+        {ATTR_ENTITY_ID: ENTITY_ID_ROOM, ATTR_OPTION: "none (2)"},
+        blocking=True,
+    )
+    mock_amazon_devices_client.set_room_audio_default.assert_awaited_once_with(
+        mock_amazon_devices_client.get_rooms.return_value[0], groups[2]
+    )
